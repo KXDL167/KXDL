@@ -14,9 +14,19 @@ const pauseButton = document.querySelector("#pauseButton");
 const status = document.querySelector("#status");
 const statusText = document.querySelector("#statusText");
 const themeButton = document.querySelector("#themeButton");
+const themeSelect = document.querySelector("#themeSelect");
+const fontSelect = document.querySelector("#fontSelect");
+const fontSizeRange = document.querySelector("#fontSizeRange");
+const fontSizeValue = document.querySelector("#fontSizeValue");
+const lineHeightRange = document.querySelector("#lineHeightRange");
+const lineHeightValue = document.querySelector("#lineHeightValue");
+const voicePresetSelect = document.querySelector("#voicePresetSelect");
+const focusModeSelect = document.querySelector("#focusModeSelect");
+const readingFocus = document.querySelector("#readingFocus");
 
 let voices = [];
 let speechSession = 0;
+let lastBoundary = null;
 
 function setStatus(message, state = "") {
   statusText.textContent = message;
@@ -70,6 +80,8 @@ function updateCharacterCount() {
 
 function stopSpeech() {
   speechSession += 1;
+  lastBoundary = null;
+  readingFocus.hidden = true;
   if ("speechSynthesis" in window) {
     speechSynthesis.cancel();
   }
@@ -108,7 +120,43 @@ function playSpeech(text, startMessage, endMessage) {
     setStatus(event.error === "canceled" ? "Stopped" : "Unable to play speech", "error");
   };
 
+  utterance.onboundary = (event) => {
+    if (currentSession !== speechSession || focusModeSelect.value === "off") return;
+    lastBoundary = { text, charIndex: event.charIndex, charLength: event.charLength };
+    renderReadingFocus(lastBoundary);
+  };
+
   speechSynthesis.speak(utterance);
+}
+
+function renderReadingFocus(boundary) {
+  const { text, charIndex, charLength } = boundary;
+  if (!Number.isFinite(charIndex)) return;
+  const index = Math.max(0, Math.min(charIndex, text.length));
+  const length = Number.isFinite(charLength) && charLength > 0 ? charLength : 0;
+  let wordStart = index;
+  let wordEnd = index + length;
+
+  if (!length) {
+    while (wordStart > 0 && !/\s/.test(text[wordStart - 1])) wordStart -= 1;
+    while (wordEnd < text.length && !/\s/.test(text[wordEnd])) wordEnd += 1;
+  }
+
+  let segmentStart = wordStart;
+  let segmentEnd = wordEnd;
+  if (focusModeSelect.value === "sentence") {
+    while (segmentStart > 0 && !/[.!?\n]/.test(text[segmentStart - 1])) segmentStart -= 1;
+    while (segmentStart < segmentEnd && /\s/.test(text[segmentStart])) segmentStart += 1;
+    while (segmentEnd < text.length && !/[.!?\n]/.test(text[segmentEnd])) segmentEnd += 1;
+    if (segmentEnd < text.length && /[.!?]/.test(text[segmentEnd])) segmentEnd += 1;
+  }
+
+  readingFocus.replaceChildren(
+    document.createTextNode(text.slice(segmentStart, wordStart)),
+    Object.assign(document.createElement("mark"), { textContent: text.slice(wordStart, wordEnd) }),
+    document.createTextNode(text.slice(wordEnd, segmentEnd))
+  );
+  readingFocus.hidden = false;
 }
 
 function speak() {
@@ -188,16 +236,81 @@ pauseButton.addEventListener("click", () => {
 
 rateRange.addEventListener("input", () => {
   rateValue.textContent = `${Number(rateRange.value).toFixed(1)}×`;
+  voicePresetSelect.value = "custom";
+  localStorage.setItem("read-it-voice-preset", "custom");
+  localStorage.setItem("read-it-rate", rateRange.value);
 });
 
 pitchRange.addEventListener("input", () => {
   pitchValue.textContent = Number(pitchRange.value).toFixed(1);
+  voicePresetSelect.value = "custom";
+  localStorage.setItem("read-it-voice-preset", "custom");
+  localStorage.setItem("read-it-pitch", pitchRange.value);
 });
 
+function applyTheme(theme) {
+  document.documentElement.classList.remove("dark", "warm", "sage");
+  if (theme !== "light") document.documentElement.classList.add(theme);
+  themeSelect.value = theme;
+  themeButton.setAttribute("aria-label", theme === "dark" ? "Switch to light mode" : "Switch to dark mode");
+  localStorage.setItem("read-it-theme", theme);
+}
+
+themeSelect.addEventListener("change", () => applyTheme(themeSelect.value));
+
 themeButton.addEventListener("click", () => {
-  const isDark = document.documentElement.classList.toggle("dark");
-  themeButton.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
-  localStorage.setItem("read-it-theme", isDark ? "dark" : "light");
+  applyTheme(document.documentElement.classList.contains("dark") ? "light" : "dark");
+});
+
+fontSelect.addEventListener("change", () => {
+  const fonts = {
+    serif: 'Georgia, "Times New Roman", serif',
+    sans: 'Inter, "Segoe UI", Arial, sans-serif',
+    mono: 'ui-monospace, "Cascadia Code", Consolas, monospace'
+  };
+  document.documentElement.style.setProperty("--reader-font", fonts[fontSelect.value]);
+  localStorage.setItem("read-it-font", fontSelect.value);
+});
+
+fontSizeRange.addEventListener("input", () => {
+  fontSizeValue.textContent = `${fontSizeRange.value}px`;
+  textInput.style.fontSize = `${fontSizeRange.value}px`;
+  localStorage.setItem("read-it-font-size", fontSizeRange.value);
+});
+
+lineHeightRange.addEventListener("input", () => {
+  lineHeightValue.textContent = Number(lineHeightRange.value).toFixed(2);
+  textInput.style.lineHeight = lineHeightRange.value;
+  localStorage.setItem("read-it-line-height", lineHeightRange.value);
+});
+
+const voicePresets = {
+  natural: { rate: 1, pitch: 1 },
+  slow: { rate: 0.8, pitch: 1.1 },
+  bright: { rate: 1.1, pitch: 1.2 },
+  deep: { rate: 0.9, pitch: 0.8 }
+};
+
+voicePresetSelect.addEventListener("change", () => {
+  const preset = voicePresets[voicePresetSelect.value];
+  if (preset) {
+    rateRange.value = preset.rate;
+    pitchRange.value = preset.pitch;
+    rateValue.textContent = `${preset.rate.toFixed(1)}×`;
+    pitchValue.textContent = preset.pitch.toFixed(1);
+    localStorage.setItem("read-it-rate", preset.rate);
+    localStorage.setItem("read-it-pitch", preset.pitch);
+  }
+  localStorage.setItem("read-it-voice-preset", voicePresetSelect.value);
+});
+
+focusModeSelect.addEventListener("change", () => {
+  if (focusModeSelect.value === "off") {
+    readingFocus.hidden = true;
+  } else if (lastBoundary) {
+    renderReadingFocus(lastBoundary);
+  }
+  localStorage.setItem("read-it-focus-mode", focusModeSelect.value);
 });
 
 document.addEventListener("keydown", (event) => {
@@ -219,10 +332,50 @@ document.addEventListener("keydown", (event) => {
 textInput.value = (localStorage.getItem("read-it-draft") || "").slice(0, textInput.maxLength);
 updateCharacterCount();
 
-if (localStorage.getItem("read-it-theme") === "dark") {
-  document.documentElement.classList.add("dark");
-  themeButton.setAttribute("aria-label", "Switch to light mode");
+const savedTheme = localStorage.getItem("read-it-theme");
+applyTheme(["light", "dark", "warm", "sage"].includes(savedTheme) ? savedTheme : "light");
+
+fontSelect.value = ["serif", "sans", "mono"].includes(localStorage.getItem("read-it-font"))
+  ? localStorage.getItem("read-it-font")
+  : "serif";
+fontSelect.dispatchEvent(new Event("change"));
+
+const savedFontSize = Number(localStorage.getItem("read-it-font-size"));
+if (savedFontSize >= Number(fontSizeRange.min) && savedFontSize <= Number(fontSizeRange.max)) {
+  fontSizeRange.value = savedFontSize;
+  fontSizeRange.dispatchEvent(new Event("input"));
+} else {
+  fontSizeValue.textContent = "Auto";
 }
+
+const savedLineHeight = Number(localStorage.getItem("read-it-line-height"));
+if (savedLineHeight >= Number(lineHeightRange.min) && savedLineHeight <= Number(lineHeightRange.max)) {
+  lineHeightRange.value = savedLineHeight;
+}
+lineHeightRange.dispatchEvent(new Event("input"));
+
+const savedRate = Number(localStorage.getItem("read-it-rate"));
+if (savedRate >= Number(rateRange.min) && savedRate <= Number(rateRange.max)) {
+  rateRange.value = savedRate;
+}
+rateValue.textContent = `${Number(rateRange.value).toFixed(1)}×`;
+
+const savedPitch = Number(localStorage.getItem("read-it-pitch"));
+if (savedPitch >= Number(pitchRange.min) && savedPitch <= Number(pitchRange.max)) {
+  pitchRange.value = savedPitch;
+}
+pitchValue.textContent = Number(pitchRange.value).toFixed(1);
+
+const savedVoicePreset = localStorage.getItem("read-it-voice-preset");
+voicePresetSelect.value = ["natural", "slow", "bright", "deep", "custom"].includes(savedVoicePreset)
+  ? savedVoicePreset
+  : "natural";
+if (voicePresetSelect.value !== "custom") {
+  voicePresetSelect.dispatchEvent(new Event("change"));
+}
+
+const savedFocusMode = localStorage.getItem("read-it-focus-mode");
+focusModeSelect.value = ["off", "word", "sentence"].includes(savedFocusMode) ? savedFocusMode : "off";
 
 loadVoices();
 if ("speechSynthesis" in window) {
